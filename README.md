@@ -11,7 +11,7 @@ You do not run these by hand. When you add a server, Cockpia shows the command t
 with your Cockpia's key and a one-time token:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Schangiwalem/cockpia-agent-releases/agent-v0.3.1/agent-v0.3.1/install.sh | sh -s -- --cockpia-key "ssh-ed25519 …" --token ckpa_…
+curl -fsSL https://raw.githubusercontent.com/Schangiwalem/cockpia-agent-releases/agent-v0.3.2/agent-v0.3.2/install.sh | sh -s -- --cockpia-key "ssh-ed25519 …" --token ckpa_…
 ```
 
 The script says what it will do before doing it. It installs its own Node.js and the agent, both
