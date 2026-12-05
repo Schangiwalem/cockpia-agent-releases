@@ -1,0 +1,32 @@
+# Cockpia agent: releases
+
+The agent that Cockpia installs on the servers that run your products. Each folder is one
+version:
+
+- `install.sh`: the install script;
+- `cockpia-agent.cjs`: the agent, in one file;
+- `SHA256SUMS`: their checksums.
+
+You do not run these by hand. When you add a server, Cockpia shows the command to paste on it,
+with your Cockpia's key and a one-time token:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Schangiwalem/cockpia-agent-releases/agent-v0.1.0/agent-v0.1.0/install.sh | sh -s -- --cockpia-key "ssh-ed25519 …" --token ckpa_…
+```
+
+The script says what it will do before doing it. It installs its own Node.js and the agent, both
+checked against their checksums, in `/opt/cockpia-agent`, and a systemd service, `cockpia-agent`.
+It works as root or from an administrator account (it asks `sudo` for itself).
+
+The agent is its own small SSH server, on port 7575. It accepts only your Cockpia's key and runs
+a closed list of actions: examine the server against the server profile, report its metrics and
+containers, and apply a rule of the profile when you click "Corriger" in Cockpia, after showing
+what will change. It never runs an arbitrary command. Everything it does is written to
+`/var/log/cockpia-agent.log`.
+
+To remove it:
+
+```sh
+sudo systemctl disable --now cockpia-agent
+sudo rm -rf /opt/cockpia-agent /etc/cockpia-agent /etc/systemd/system/cockpia-agent.service
+```
