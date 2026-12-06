@@ -5,14 +5,15 @@
 On a fresh Ubuntu or Debian server, as root or with sudo:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Schangiwalem/cockpia-agent-releases/main/install.sh | sudo sh -s -- --from <address of Cockpia's repository>
+curl -fsSL https://raw.githubusercontent.com/Schangiwalem/cockpia-releases/main/install.sh | sudo sh
 ```
 
-`install.sh` says what it will do before doing it, then installs Node.js (its own copy, checked
+`install.sh` downloads the latest release of Cockpia (the **Releases** of this repository: a ready
+package, checked against its checksum), says what it will do before doing it, then installs Node.js (its own copy, checked
 against its checksums), Claude Code, PostgreSQL and Caddy (HTTPS by itself when a domain points
 to the server), the system user `cockpia`, the cockpit and the worker as services, and asks for
-the first account and Claude Code's token. Run it again to update. Options: `--domain`,
-`--no-domain`, `--host-products yes|no`, `--email`, `--name`, `--ref`, `--yes`.
+the first account and Claude Code's token. Afterwards: `sudo cockpia status`, `update`, `rollback`. Options: `--domain`, `--no-domain`,
+`--host-products yes|no`, `--email`, `--name`, `--version x.y.z`, `--yes`.
 
 ## The agent
 
@@ -28,7 +29,7 @@ You do not run these by hand. When you add a server, Cockpia shows the command t
 with your Cockpia's key and a one-time token:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Schangiwalem/cockpia-agent-releases/agent-v0.3.3/agent-v0.3.3/install.sh | sh -s -- --cockpia-key "ssh-ed25519 …" --token ckpa_…
+curl -fsSL https://raw.githubusercontent.com/Schangiwalem/cockpia-releases/agent-v0.3.3/agent-v0.3.3/install.sh | sh -s -- --cockpia-key "ssh-ed25519 …" --token ckpa_…
 ```
 
 The script says what it will do before doing it. It installs its own Node.js and the agent, both

@@ -1,14 +1,17 @@
 #!/bin/sh
 # Installe Cockpia sur un serveur nu (Ubuntu ou Debian), en une commande :
-#   curl -fsSL <adresse de ce script> | sudo sh -s -- --from <dépôt de Cockpia>
-# Il installe Node.js (sa propre copie, vérifiée), Claude Code, PostgreSQL et Caddy (HTTPS
+#   curl -fsSL https://raw.githubusercontent.com/Schangiwalem/cockpia-releases/main/install.sh | sudo sh
+# Il télécharge la dernière version de Cockpia (un paquet prêt, vérifié par sa somme de contrôle),
+# installe Node.js (sa propre copie, vérifiée), Claude Code, PostgreSQL et Caddy (HTTPS
 # automatique), crée l'utilisateur « cockpia », installe le cockpit et le worker comme services,
 # puis crée le premier compte. Il dit ce qu'il va faire avant d'agir, et peut être relancé : il
 # met à jour sans rien perdre (les secrets et les données restent).
 #
 # Options (toutes facultatives quand on répond aux questions) :
-#   --from <dépôt>      d'où vient Cockpia : une adresse Git (https ou ssh) ou un dossier
-#   --ref <branche>     la branche ou l'étiquette à installer (main par défaut)
+#   --version <x.y.z>   une version précise (la dernière par défaut)
+#   --package <fichier> un paquet déjà sur ce serveur (cockpia.tar.gz, vérifié si son .sha256 est à côté)
+#   --from <dépôt>      pour le développement : depuis les sources (adresse Git ou dossier),
+#                       construites sur le serveur ; --ref <branche> (main par défaut)
 #   --domain <nom>      l'adresse de Cockpia (cockpia.exemple.fr) ; HTTPS automatique
 #   --no-domain         sans domaine : Cockpia sur http://<adresse du serveur>
 #   --email <e-mail> --name <nom>   le premier compte
@@ -18,6 +21,9 @@ set -eu
 
 FROM=''
 REF='main'
+WANT_VERSION=''
+PACKAGE=''
+RELEASES='Schangiwalem/cockpia-releases'
 DOMAIN=''
 NO_DOMAIN=0
 EMAIL=''
@@ -28,6 +34,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --from) FROM="$2"; shift 2 ;;
     --ref) REF="$2"; shift 2 ;;
+    --version) WANT_VERSION="$2"; shift 2 ;;
+    --package) PACKAGE="$2"; shift 2 ;;
     --domain) DOMAIN="$2"; shift 2 ;;
     --no-domain) NO_DOMAIN=1; shift ;;
     --email) EMAIL="$2"; shift 2 ;;
@@ -71,7 +79,10 @@ ask_secret() { # sans écho
 }
 as_cockpia() { runuser -u cockpia -- env HOME="$DATA" PATH="$NODE_DIR/bin:/usr/local/bin:/usr/bin:/bin" GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes' "$@"; }
 # Cockpia's command line (accounts, this server as one of its own), with its settings.
-admin() { runuser -u cockpia -- sh -c "cd '$APP/apps/cockpit' && exec '$NODE_DIR/bin/node' --env-file='$CONF/cockpia.env' src/admin.ts \"\$@\"" admin "$@"; }
+admin() {
+  f=src/admin.ts; [ -f "$APP/apps/cockpit/src/admin.mjs" ] && f=src/admin.mjs
+  runuser -u cockpia -- sh -c "cd '$APP/apps/cockpit' && exec '$NODE_DIR/bin/node' --env-file='$CONF/cockpia.env' $f \"\$@\"" admin "$@"
+}
 up() { [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/agent/install.sh" 2>/dev/null)" = 200 ]; }
 random() { head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "$1"; }
 
@@ -93,9 +104,11 @@ printf '\n%sCockpia%s · installation sur %s (%s, %s Mo de mémoire, %s Go libre
 [ "$UPDATE" = 1 ] && info "Cockpia est déjà installé ici : mise à jour (les secrets, les comptes et les données restent)."
 
 # ---- The questions -------------------------------------------------------------------------
-if [ -z "$FROM" ] && [ -d "$APP/.git" ]; then FROM=$(git -C "$APP" remote get-url origin 2>/dev/null || true); fi
-[ -n "$FROM" ] || FROM=$(ask "D'où vient Cockpia ? (adresse Git ou dossier)" "")
-[ -n "$FROM" ] || fail "indiquez d'où vient Cockpia : --from <adresse du dépôt>."
+# Where Cockpia comes from: a release (by default), or its sources for development (--from, or
+# an installation already made from them).
+if [ -z "$FROM" ] && [ -d "$APP/.git" ] && [ ! -L "$APP" ]; then FROM=$(git -C "$APP" remote get-url origin 2>/dev/null || true); fi
+MODE=package
+[ -n "$FROM" ] && MODE=sources
 
 PUBLIC_IP=$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{ print $1 }')
 if [ "$UPDATE" = 1 ]; then
@@ -120,7 +133,8 @@ fi
 case "$HOST_PRODUCTS" in o|O|oui|y|yes) HOST_PRODUCTS=yes ;; *) HOST_PRODUCTS=no ;; esac
 
 say "Ce qui va être fait"
-info "Node.js (sa propre copie, vérifiée), pnpm et Claude Code dans /opt/cockpia"
+if [ "$MODE" = package ]; then info "Cockpia ${WANT_VERSION:-dans sa dernière version}, un paquet prêt et vérifié"; else info "Cockpia depuis ses sources ($FROM), construit ici avec pnpm"; fi
+info "Node.js (sa propre copie, vérifiée) et Claude Code dans /opt/cockpia"
 info "PostgreSQL (la base de Cockpia, sur ce serveur seulement) et Caddy (HTTPS automatique)"
 info "l'utilisateur système « cockpia », Cockpia dans $APP, ses données dans $DATA"
 info "deux services : cockpia (le cockpit, sur $URL) et cockpia-worker (l'IA)"
@@ -143,7 +157,7 @@ if ! command -v caddy >/dev/null 2>&1; then
 fi
 info "git, PostgreSQL $(pg_config --version 2>/dev/null | awk '{ print $2 }' || true), Caddy $(caddy version 2>/dev/null | awk '{ print $1 }')"
 
-say "Node.js, pnpm, Claude Code"
+say "Node.js et Claude Code"
 WANT=$(curl -fsSL https://nodejs.org/dist/index.json | tr '{' '\n' | sed -n 's/.*"version":"\(v26\.[0-9.]*\)".*/\1/p' | head -1)
 [ -n "$WANT" ] || fail "impossible de connaître la dernière version de Node.js 26."
 if [ "$("$NODE_DIR/bin/node" -v 2>/dev/null || true)" != "$WANT" ]; then
@@ -167,7 +181,6 @@ id cockpia >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --create-home 
 mkdir -p "$DATA" /opt/cockpia "$CONF"
 chown cockpia:cockpia "$DATA"
 chmod 750 "$DATA"
-mkdir -p "$APP" && chown cockpia:cockpia "$APP"
 get_code() {
   if [ -d "$FROM" ] && [ ! -d "$FROM/.git" ]; then
     # A plain folder: copied as it is (the node_modules, builds and local settings left out).
@@ -183,6 +196,39 @@ get_code() {
     as_cockpia git clone --quiet --branch "$REF" "$FROM" "$APP"
   fi
 }
+if [ "$MODE" = package ]; then
+  # A release: downloaded, checked, unpacked next to the previous ones (to go back), then made the
+  # current one.
+  BASE="https://github.com/$RELEASES/releases/latest/download"
+  [ -n "$WANT_VERSION" ] && BASE="https://github.com/$RELEASES/releases/download/cockpia-v$WANT_VERSION"
+  TMP=$(mktemp -d)
+  if [ -n "$PACKAGE" ]; then
+    [ -f "$PACKAGE" ] || fail "paquet introuvable : $PACKAGE"
+    cp "$PACKAGE" "$TMP/cockpia.tar.gz"
+    [ -f "$PACKAGE.sha256" ] && cp "$PACKAGE.sha256" "$TMP/cockpia.tar.gz.sha256"
+  else
+    curl -fsSL "$BASE/cockpia.tar.gz" -o "$TMP/cockpia.tar.gz" || fail "Cockpia n'a pas pu être téléchargé ($BASE)."
+    curl -fsSL "$BASE/cockpia.tar.gz.sha256" -o "$TMP/cockpia.tar.gz.sha256" || fail "la somme de contrôle de Cockpia n'a pas pu être téléchargée."
+  fi
+  if [ -f "$TMP/cockpia.tar.gz.sha256" ]; then
+    (cd "$TMP" && sha256sum -c cockpia.tar.gz.sha256 >/dev/null 2>&1) || fail "le paquet de Cockpia ne correspond pas à sa somme de contrôle."
+  else
+    info "${RED}Pas de somme de contrôle à côté du paquet : il n'a pas été vérifié.${OFF}"
+  fi
+  TOP=$(tar -tzf "$TMP/cockpia.tar.gz" | head -1 | cut -d/ -f1)
+  case "$TOP" in cockpia-[0-9]*) ;; *) fail "ce paquet n'est pas celui de Cockpia." ;; esac
+  mkdir -p /opt/cockpia/releases
+  rm -rf "/opt/cockpia/releases/$TOP"
+  tar -xzf "$TMP/cockpia.tar.gz" -C /opt/cockpia/releases
+  chown -R cockpia:cockpia "/opt/cockpia/releases/$TOP"
+  rm -rf "$TMP"
+  # An installation from the sources before: kept aside.
+  if [ -d "$APP" ] && [ ! -L "$APP" ]; then mv "$APP" "/opt/cockpia/releases/sources-$(date +%Y%m%d-%H%M%S)"; fi
+  ln -sfn "/opt/cockpia/releases/$TOP" "$APP"
+  info "Cockpia $(cat "$APP/VERSION")"
+else
+[ -L "$APP" ] && rm -f "$APP"
+mkdir -p "$APP" && chown cockpia:cockpia "$APP"
 if ! get_code 2>"$DATA/.clone-error"; then
   case "$FROM" in
     git@*|ssh://*)
@@ -207,6 +253,10 @@ npm_g "pnpm@${PNPM:-12}" || fail "pnpm n'a pas pu être installé."
 as_cockpia sh -c "cd '$APP' && pnpm config set store-dir '$DATA/.pnpm-store' >/dev/null && pnpm install --frozen-lockfile --reporter=silent" || fail "l'installation des dépendances a échoué."
 as_cockpia sh -c "cd '$APP' && pnpm --filter @cockpia/cockpit build" >"$DATA/build.log" 2>&1 || fail "la construction de l'interface a échoué : $(tail -3 "$DATA/build.log")"
 info "prêt"
+fi
+# The programs: assembled in a release, the sources themselves otherwise.
+SERVER=src/server.ts; [ -f "$APP/apps/cockpit/src/server.mjs" ] && SERVER=src/server.mjs
+WORKER=src/main.ts; [ -f "$APP/apps/worker/src/main.mjs" ] && WORKER=src/main.mjs
 
 # ---- The database and the settings ---------------------------------------------------------
 say "La base de Cockpia et ses réglages"
@@ -256,7 +306,7 @@ User=cockpia
 WorkingDirectory=$APP/apps/cockpit
 EnvironmentFile=$CONF/cockpia.env
 Environment=PATH=$NODE_DIR/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=$NODE_DIR/bin/node src/server.ts
+ExecStart=$NODE_DIR/bin/node $SERVER
 Restart=always
 RestartSec=3
 
@@ -275,7 +325,7 @@ EnvironmentFile=$CONF/worker.env
 EnvironmentFile=-$CONF/claude.env
 Environment=HOME=$DATA
 Environment=PATH=$NODE_DIR/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=$NODE_DIR/bin/node src/main.ts
+ExecStart=$NODE_DIR/bin/node $WORKER
 Restart=always
 RestartSec=10
 
