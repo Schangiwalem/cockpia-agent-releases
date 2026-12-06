@@ -14,6 +14,7 @@
 #                       construites sur le serveur ; --ref <branche> (main par défaut)
 #   --domain <nom>      l'adresse de Cockpia (cockpia.exemple.fr) ; HTTPS automatique
 #   --no-domain         sans domaine : Cockpia sur http://<adresse du serveur>
+#   --http              le domaine en HTTP, sans certificat (un réseau local, une machine d'essai)
 #   --email <e-mail> --name <nom>   le premier compte
 #   --host-products yes|no          ce serveur héberge aussi vos produits (son propre agent)
 #   --yes               aucune question (les options manquantes prennent leur valeur par défaut)
@@ -26,6 +27,7 @@ PACKAGE=''
 RELEASES='Schangiwalem/cockpia-releases'
 DOMAIN=''
 NO_DOMAIN=0
+HTTP_ONLY=0
 EMAIL=''
 NAME=''
 HOST_PRODUCTS=''
@@ -38,6 +40,7 @@ while [ $# -gt 0 ]; do
     --package) PACKAGE="$2"; shift 2 ;;
     --domain) DOMAIN="$2"; shift 2 ;;
     --no-domain) NO_DOMAIN=1; shift ;;
+    --http) HTTP_ONLY=1; shift ;;
     --email) EMAIL="$2"; shift 2 ;;
     --name) NAME="$2"; shift 2 ;;
     --host-products) HOST_PRODUCTS="$2"; shift 2 ;;
@@ -121,8 +124,9 @@ else
   if [ -n "$DOMAIN" ]; then
     case "$DOMAIN" in *[!a-zA-Z0-9.-]*|.*|*..*) fail "adresse invalide : $DOMAIN" ;; esac
     URL="https://$DOMAIN"
+    [ "$HTTP_ONLY" = 1 ] && URL="http://$DOMAIN"
     RESOLVED=$(getent ahostsv4 "$DOMAIN" 2>/dev/null | awk 'NR == 1 { print $1 }' || true)
-    [ "$RESOLVED" = "$PUBLIC_IP" ] || info "${RED}$DOMAIN pointe vers ${RESOLVED:-rien} et non vers $PUBLIC_IP : le HTTPS se mettra en place dès que ce sera le cas.${OFF}"
+    [ "$HTTP_ONLY" = 1 ] || [ "$RESOLVED" = "$PUBLIC_IP" ] || info "${RED}$DOMAIN pointe vers ${RESOLVED:-rien} et non vers $PUBLIC_IP : le HTTPS se mettra en place dès que ce sera le cas.${OFF}"
   else
     URL="http://$PUBLIC_IP"
   fi
@@ -135,7 +139,7 @@ case "$HOST_PRODUCTS" in o|O|oui|y|yes) HOST_PRODUCTS=yes ;; *) HOST_PRODUCTS=no
 say "Ce qui va être fait"
 if [ "$MODE" = package ]; then info "Cockpia ${WANT_VERSION:-dans sa dernière version}, un paquet prêt et vérifié"; else info "Cockpia depuis ses sources ($FROM), construit ici avec pnpm"; fi
 info "Node.js (sa propre copie, vérifiée) et Claude Code dans /opt/cockpia"
-info "PostgreSQL (la base de Cockpia, sur ce serveur seulement) et Caddy (HTTPS automatique)"
+case "$URL" in https://*) info "PostgreSQL (la base de Cockpia, sur ce serveur seulement) et Caddy (HTTPS automatique)" ;; *) info "PostgreSQL (la base de Cockpia, sur ce serveur seulement) et Caddy (en HTTP)" ;; esac
 info "l'utilisateur système « cockpia », Cockpia dans $APP, ses données dans $DATA"
 info "deux services : cockpia (le cockpit, sur $URL) et cockpia-worker (l'IA)"
 [ "$HOST_PRODUCTS" = yes ] && info "l'agent Cockpia, pour que ce serveur héberge aussi vos produits"
@@ -280,6 +284,7 @@ COCKPIA_DATA=$DATA
 COCKPIA_REPOS=$DATA/repos
 COCKPIA_PRODUCTS_DIR=$DATA/products
 COCKPIA_TIMEZONE=${TZ_NAME:-Europe/Paris}
+COCKPIA_CLAUDE_ENV=$CONF/claude.env
 ENV
   # The worker's own: its token and where things are, never the database's nor the session's.
   { sed -n 's/^\(COCKPIA_WORKER_TOKEN=.*\)$/\1/p' "$CONF/cockpia.env"; echo "COCKPIA_COCKPIT_URL=http://127.0.0.1:$PORT"; echo "COCKPIA_PRODUCTS_DIR=$DATA/products"; echo "COCKPIA_TIMEZONE=${TZ_NAME:-Europe/Paris}"; } > "$CONF/worker.env"
@@ -290,6 +295,13 @@ fi
 chown root:cockpia "$CONF" "$CONF"/*.env
 chmod 750 "$CONF"
 chmod 640 "$CONF"/*.env
+# The first account is made from the first visit, with this code (until an account exists).
+if ! grep -q '^COCKPIA_SETUP_CODE=' "$CONF/cockpia.env"; then
+  SETUP=''
+  while [ "${#SETUP}" -lt 12 ]; do SETUP="$SETUP$(head -c 256 /dev/urandom | tr -dc 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789')"; done
+  printf 'COCKPIA_SETUP_CODE=%s-%s-%s\n' "$(echo "$SETUP" | cut -c1-4)" "$(echo "$SETUP" | cut -c5-8)" "$(echo "$SETUP" | cut -c9-12)" >> "$CONF/cockpia.env"
+fi
+grep -q '^COCKPIA_CLAUDE_ENV=' "$CONF/cockpia.env" || printf 'COCKPIA_CLAUDE_ENV=%s/claude.env\n' "$CONF" >> "$CONF/cockpia.env"
 mkdir -p "$DATA/repos" "$DATA/products" && chown cockpia:cockpia "$DATA/repos" "$DATA/products"
 info "base « cockpia », réglages dans $CONF (lisibles par root et Cockpia seulement)"
 
@@ -372,7 +384,7 @@ if [ -z "$(admin users 2>/dev/null)" ]; then
   if [ -n "$EMAIL" ] && [ -n "$NAME" ] && [ "$INTERACTIVE" = 1 ]; then
     admin user add "$EMAIL" "$NAME" </dev/tty || info "${RED}Le compte n'a pas été créé : sudo cockpia admin user add <e-mail> <nom>${OFF}"
   else
-    info "Plus tard : sudo cockpia admin user add <e-mail> <nom>"
+    info "Il se crée à la première visite de $URL, avec le code d'installation affiché à la fin."
   fi
 fi
 
@@ -385,7 +397,7 @@ if ! grep -q '=' "$CONF/claude.env" 2>/dev/null; then
   case "$TOKEN" in
     sk-ant-oat*) printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$TOKEN" > "$CONF/claude.env" ;;
     sk-ant-*) printf 'ANTHROPIC_API_KEY=%s\n' "$TOKEN" > "$CONF/claude.env" ;;
-    '') info "Plus tard : sudo cockpia claude" ;;
+    '') info "Plus tard : dans Réglages de Cockpia, ou sudo cockpia claude" ;;
     *) info "${RED}Ce n'est ni un jeton ni une clé Claude : sudo cockpia claude pour recommencer.${OFF}" ;;
   esac
   chown root:cockpia "$CONF/claude.env" && chmod 640 "$CONF/claude.env"
@@ -403,5 +415,10 @@ if [ "$HOST_PRODUCTS" = yes ] && [ ! -f /etc/cockpia-agent/config.json ]; then
 fi
 
 printf '\n%s✓ Cockpia est prêt : %s%s\n' "$GREEN" "$URL" "$OFF"
-info "Connectez-vous : à la première connexion, Cockpia vous fait régler la double authentification."
+if [ -z "$(admin users 2>/dev/null)" ]; then
+  info "Ouvrez-le pour créer le premier compte, avec le code d'installation : $BOLD$(sed -n 's/^COCKPIA_SETUP_CODE=//p' "$CONF/cockpia.env")$OFF"
+  info "(sudo cockpia setup-code le réaffiche). Ensuite : la double authentification, puis Claude Code dans Réglages de Cockpia."
+else
+  info "Connectez-vous : à la première connexion, Cockpia vous fait régler la double authentification."
+fi
 info "sudo cockpia status · sudo cockpia logs · sudo cockpia update"
