@@ -1,0 +1,357 @@
+#!/bin/sh
+# Installe Cockpia sur un serveur nu (Ubuntu ou Debian), en une commande :
+#   curl -fsSL <adresse de ce script> | sudo sh -s -- --from <dépôt de Cockpia>
+# Il installe Node.js (sa propre copie, vérifiée), Claude Code, PostgreSQL et Caddy (HTTPS
+# automatique), crée l'utilisateur « cockpia », installe le cockpit et le worker comme services,
+# puis crée le premier compte. Il dit ce qu'il va faire avant d'agir, et peut être relancé : il
+# met à jour sans rien perdre (les secrets et les données restent).
+#
+# Options (toutes facultatives quand on répond aux questions) :
+#   --from <dépôt>      d'où vient Cockpia : une adresse Git (https ou ssh) ou un dossier
+#   --ref <branche>     la branche ou l'étiquette à installer (main par défaut)
+#   --domain <nom>      l'adresse de Cockpia (cockpia.exemple.fr) ; HTTPS automatique
+#   --no-domain         sans domaine : Cockpia sur http://<adresse du serveur>
+#   --email <e-mail> --name <nom>   le premier compte
+#   --host-products yes|no          ce serveur héberge aussi vos produits (son propre agent)
+#   --yes               aucune question (les options manquantes prennent leur valeur par défaut)
+set -eu
+
+FROM=''
+REF='main'
+DOMAIN=''
+NO_DOMAIN=0
+EMAIL=''
+NAME=''
+HOST_PRODUCTS=''
+YES=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --from) FROM="$2"; shift 2 ;;
+    --ref) REF="$2"; shift 2 ;;
+    --domain) DOMAIN="$2"; shift 2 ;;
+    --no-domain) NO_DOMAIN=1; shift ;;
+    --email) EMAIL="$2"; shift 2 ;;
+    --name) NAME="$2"; shift 2 ;;
+    --host-products) HOST_PRODUCTS="$2"; shift 2 ;;
+    --yes) YES=1; shift ;;
+    *) echo "Option inconnue : $1" >&2; exit 2 ;;
+  esac
+done
+
+APP=/opt/cockpia/app
+NODE_DIR=/opt/cockpia/node
+DATA=/var/lib/cockpia
+CONF=/etc/cockpia
+PORT=3120
+BOLD=$(printf '\033[1m'); DIM=$(printf '\033[2m'); RED=$(printf '\033[31m'); GREEN=$(printf '\033[32m'); OFF=$(printf '\033[0m')
+
+say() { printf '\n%s→ %s%s\n' "$BOLD" "$1" "$OFF"; }
+info() { printf '  %s\n' "$1"; }
+fail() { printf '\n%sCockpia : %s%s\n' "$RED" "$1" "$OFF" >&2; exit 1; }
+
+# Questions on the terminal even when the script comes through a pipe.
+INTERACTIVE=0
+if [ "$YES" = 0 ] && [ -e /dev/tty ] && (: </dev/tty) 2>/dev/null; then INTERACTIVE=1; fi
+ask() { # ask "question" "défaut" → la réponse
+  if [ "$INTERACTIVE" = 1 ]; then
+    if [ -n "$2" ]; then printf '%s %s[%s]%s ' "$1" "$DIM" "$2" "$OFF" >/dev/tty; else printf '%s ' "$1" >/dev/tty; fi
+    read -r answer </dev/tty || answer=''
+    [ -n "$answer" ] && { printf '%s' "$answer"; return; }
+  fi
+  printf '%s' "$2"
+}
+ask_secret() { # sans écho
+  [ "$INTERACTIVE" = 1 ] || { printf ''; return; }
+  printf '%s ' "$1" >/dev/tty
+  stty -echo </dev/tty 2>/dev/null || true
+  read -r answer </dev/tty || answer=''
+  stty echo </dev/tty 2>/dev/null || true
+  printf '\n' >/dev/tty
+  printf '%s' "$answer"
+}
+as_cockpia() { runuser -u cockpia -- env HOME="$DATA" PATH="$NODE_DIR/bin:/usr/local/bin:/usr/bin:/bin" GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes' "$@"; }
+# Cockpia's command line (accounts, this server as one of its own), with its settings.
+admin() { runuser -u cockpia -- sh -c "cd '$APP/apps/cockpit' && exec '$NODE_DIR/bin/node' --env-file='$CONF/cockpia.env' src/admin.ts \"\$@\"" admin "$@"; }
+up() { [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/agent/install.sh" 2>/dev/null)" = 200 ]; }
+random() { head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "$1"; }
+
+# ---- The machine ---------------------------------------------------------------------------
+[ "$(id -u)" = 0 ] || fail "lancez la commande avec sudo (ou connecté en root)."
+[ "$(uname -s)" = Linux ] || fail "Linux seulement."
+command -v systemctl >/dev/null 2>&1 || fail "systemd est nécessaire."
+command -v apt-get >/dev/null 2>&1 || fail "Ubuntu ou Debian seulement (apt)."
+case "$(uname -m)" in x86_64|amd64) ARCH=x64 ;; aarch64|arm64) ARCH=arm64 ;; *) fail "processeur non pris en charge : $(uname -m)." ;; esac
+MEM_MB=$(awk '/MemTotal/ { print int($2 / 1024) }' /proc/meminfo)
+FREE_GB=$(df -Pk / | awk 'NR == 2 { print int($4 / 1048576) }')
+[ "$FREE_GB" -ge 5 ] || fail "il faut au moins 5 Go libres sur le disque ($FREE_GB Go aujourd'hui)."
+. /etc/os-release
+UPDATE=0
+[ -f "$CONF/cockpia.env" ] && UPDATE=1
+
+printf '\n%sCockpia%s · installation sur %s (%s, %s Mo de mémoire, %s Go libres)\n' "$BOLD" "$OFF" "$(uname -n)" "${PRETTY_NAME:-Linux}" "$MEM_MB" "$FREE_GB"
+[ "$MEM_MB" -ge 1800 ] || info "${RED}Moins de 2 Go de mémoire : Cockpia tournera, mais l'IA et les constructions seront à l'étroit.${OFF}"
+[ "$UPDATE" = 1 ] && info "Cockpia est déjà installé ici : mise à jour (les secrets, les comptes et les données restent)."
+
+# ---- The questions -------------------------------------------------------------------------
+if [ -z "$FROM" ] && [ -d "$APP/.git" ]; then FROM=$(git -C "$APP" remote get-url origin 2>/dev/null || true); fi
+[ -n "$FROM" ] || FROM=$(ask "D'où vient Cockpia ? (adresse Git ou dossier)" "")
+[ -n "$FROM" ] || fail "indiquez d'où vient Cockpia : --from <adresse du dépôt>."
+
+PUBLIC_IP=$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{ print $1 }')
+if [ "$UPDATE" = 1 ]; then
+  URL=$(sed -n 's/^COCKPIA_URL=//p' "$CONF/cockpia.env")
+else
+  if [ -z "$DOMAIN" ] && [ "$NO_DOMAIN" = 0 ]; then
+    info "Avec un nom de domaine qui pointe vers ce serveur ($PUBLIC_IP), Cockpia est en HTTPS. Sans domaine, il répond sur http://$PUBLIC_IP."
+    DOMAIN=$(ask "Son adresse (cockpia.exemple.fr), ou Entrée pour aucune :" "")
+  fi
+  if [ -n "$DOMAIN" ]; then
+    case "$DOMAIN" in *[!a-zA-Z0-9.-]*|.*|*..*) fail "adresse invalide : $DOMAIN" ;; esac
+    URL="https://$DOMAIN"
+    RESOLVED=$(getent ahostsv4 "$DOMAIN" 2>/dev/null | awk 'NR == 1 { print $1 }' || true)
+    [ "$RESOLVED" = "$PUBLIC_IP" ] || info "${RED}$DOMAIN pointe vers ${RESOLVED:-rien} et non vers $PUBLIC_IP : le HTTPS se mettra en place dès que ce sera le cas.${OFF}"
+  else
+    URL="http://$PUBLIC_IP"
+  fi
+fi
+if [ -z "$HOST_PRODUCTS" ] && [ "$UPDATE" = 0 ]; then
+  HOST_PRODUCTS=$(ask "Ce serveur héberge-t-il aussi vos produits (tout sur un seul serveur) ? o/n" "o")
+fi
+case "$HOST_PRODUCTS" in o|O|oui|y|yes) HOST_PRODUCTS=yes ;; *) HOST_PRODUCTS=no ;; esac
+
+say "Ce qui va être fait"
+info "Node.js (sa propre copie, vérifiée), pnpm et Claude Code dans /opt/cockpia"
+info "PostgreSQL (la base de Cockpia, sur ce serveur seulement) et Caddy (HTTPS automatique)"
+info "l'utilisateur système « cockpia », Cockpia dans $APP, ses données dans $DATA"
+info "deux services : cockpia (le cockpit, sur $URL) et cockpia-worker (l'IA)"
+[ "$HOST_PRODUCTS" = yes ] && info "l'agent Cockpia, pour que ce serveur héberge aussi vos produits"
+if [ "$INTERACTIVE" = 1 ]; then
+  go=$(ask "On y va ? o/n" "o")
+  case "$go" in o|O|oui|y|yes) ;; *) fail "rien n'a été fait." ;; esac
+fi
+
+# ---- Packages ------------------------------------------------------------------------------
+say "Paquets du système"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq git curl ca-certificates gnupg libatomic1 postgresql postgresql-contrib rsync debian-keyring debian-archive-keyring apt-transport-https >/dev/null
+if ! command -v caddy >/dev/null 2>&1; then
+  curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/gpg.key | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt -o /etc/apt/sources.list.d/caddy-stable.list
+  apt-get update -qq
+  apt-get install -y -qq caddy >/dev/null
+fi
+info "git, PostgreSQL $(pg_config --version 2>/dev/null | awk '{ print $2 }' || true), Caddy $(caddy version 2>/dev/null | awk '{ print $1 }')"
+
+say "Node.js, pnpm, Claude Code"
+WANT=$(curl -fsSL https://nodejs.org/dist/index.json | tr '{' '\n' | sed -n 's/.*"version":"\(v26\.[0-9.]*\)".*/\1/p' | head -1)
+[ -n "$WANT" ] || fail "impossible de connaître la dernière version de Node.js 26."
+if [ "$("$NODE_DIR/bin/node" -v 2>/dev/null || true)" != "$WANT" ]; then
+  TMP=$(mktemp -d)
+  FILE="node-$WANT-linux-$ARCH.tar.gz"
+  curl -fsSL "https://nodejs.org/dist/$WANT/$FILE" -o "$TMP/$FILE"
+  curl -fsSL "https://nodejs.org/dist/$WANT/SHASUMS256.txt" -o "$TMP/SHASUMS256.txt"
+  (cd "$TMP" && grep " $FILE\$" SHASUMS256.txt | sha256sum -c - >/dev/null) || fail "le téléchargement de Node.js ne correspond pas à sa somme de contrôle."
+  rm -rf "$NODE_DIR" && mkdir -p "$NODE_DIR"
+  tar -xzf "$TMP/$FILE" -C "$NODE_DIR" --strip-components=1
+  rm -rf "$TMP"
+fi
+# npm runs with this Node on its PATH; Claude Code's own install step is allowed by name.
+npm_g() { PATH="$NODE_DIR/bin:$PATH" "$NODE_DIR/bin/npm" install -g --silent "$@" >/dev/null 2>&1; }
+npm_g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code || fail "Claude Code n'a pas pu être installé."
+info "Node.js $WANT, Claude Code $("$NODE_DIR/bin/claude" --version 2>/dev/null | awk '{ print $1 }')"
+
+# ---- The user and the code -----------------------------------------------------------------
+say "Le code de Cockpia"
+id cockpia >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --create-home --shell /bin/bash cockpia
+mkdir -p "$DATA" /opt/cockpia "$CONF"
+chown cockpia:cockpia "$DATA"
+chmod 750 "$DATA"
+mkdir -p "$APP" && chown cockpia:cockpia "$APP"
+get_code() {
+  if [ -d "$FROM" ] && [ ! -d "$FROM/.git" ]; then
+    # A plain folder: copied as it is (the node_modules, builds and local settings left out).
+    rsync -a --delete --exclude node_modules --exclude dist --exclude .env.local "${FROM%/}/" "$APP/"
+    chown -R cockpia:cockpia "$APP"
+  elif [ -d "$APP/.git" ]; then
+    # Already here: the branch (or tag) as it is now on the repository.
+    as_cockpia git -C "$APP" fetch --quiet --tags --force origin
+    as_cockpia git -C "$APP" checkout --quiet "$REF"
+    if as_cockpia git -C "$APP" rev-parse --verify --quiet "origin/$REF" >/dev/null; then as_cockpia git -C "$APP" reset --quiet --hard "origin/$REF"; fi
+  else
+    find "$APP" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+    as_cockpia git clone --quiet --branch "$REF" "$FROM" "$APP"
+  fi
+}
+if ! get_code 2>"$DATA/.clone-error"; then
+  case "$FROM" in
+    git@*|ssh://*)
+      # A private repository over SSH: a read-only key for this server, added once to the
+      # repository (a "deploy key").
+      [ -f "$DATA/.ssh/id_ed25519" ] || as_cockpia sh -c "mkdir -p ~/.ssh && chmod 700 ~/.ssh && ssh-keygen -q -t ed25519 -N '' -C 'cockpia@$(uname -n)' -f ~/.ssh/id_ed25519"
+      info "Le dépôt est privé. Ajoutez cette clé, en lecture seule, aux clés de déploiement du dépôt :"
+      printf '\n    %s\n\n' "$(cat "$DATA/.ssh/id_ed25519.pub")"
+      [ "$INTERACTIVE" = 1 ] || fail "puis relancez la même commande."
+      ask "Appuyez sur Entrée une fois la clé ajoutée." "" >/dev/null
+      get_code || fail "le dépôt reste inaccessible : $(tail -1 "$DATA/.clone-error")"
+      ;;
+    *) fail "le code n'a pas pu être récupéré : $(tail -1 "$DATA/.clone-error")" ;;
+  esac
+fi
+rm -f "$DATA/.clone-error"
+info "$(as_cockpia git -C "$APP" log -1 --format='%h · %s' 2>/dev/null || echo 'copié depuis le dossier')"
+
+say "Les dépendances et l'interface (quelques minutes)"
+PNPM=$(sed -n 's/.*"packageManager": *"pnpm@\([0-9.]*\)".*/\1/p' "$APP/package.json")
+npm_g "pnpm@${PNPM:-12}" || fail "pnpm n'a pas pu être installé."
+as_cockpia sh -c "cd '$APP' && pnpm config set store-dir '$DATA/.pnpm-store' >/dev/null && pnpm install --frozen-lockfile --reporter=silent" || fail "l'installation des dépendances a échoué."
+as_cockpia sh -c "cd '$APP' && pnpm --filter @cockpia/cockpit build" >"$DATA/build.log" 2>&1 || fail "la construction de l'interface a échoué : $(tail -3 "$DATA/build.log")"
+info "prêt"
+
+# ---- The database and the settings ---------------------------------------------------------
+say "La base de Cockpia et ses réglages"
+systemctl enable --now postgresql >/dev/null 2>&1
+if [ "$UPDATE" = 0 ]; then
+  DB_PASS=$(random 32)
+  runuser -u postgres -- psql -qtA -c "SELECT 1 FROM pg_roles WHERE rolname = 'cockpia'" | grep -q 1 || runuser -u postgres -- psql -q -c "CREATE ROLE cockpia LOGIN PASSWORD '$DB_PASS'"
+  runuser -u postgres -- psql -q -c "ALTER ROLE cockpia PASSWORD '$DB_PASS'"
+  runuser -u postgres -- psql -qtA -c "SELECT 1 FROM pg_database WHERE datname = 'cockpia'" | grep -q 1 || runuser -u postgres -- psql -q -c "CREATE DATABASE cockpia OWNER cockpia"
+  TZ_NAME=$(timedatectl show -p Timezone --value 2>/dev/null || echo Europe/Paris)
+  umask 077
+  cat > "$CONF/cockpia.env" <<ENV
+# Cockpia's settings (made by the installer). Never shown, never given to the AI.
+DATABASE_URL=postgres://cockpia:$DB_PASS@127.0.0.1:5432/cockpia
+BETTER_AUTH_SECRET=$(random 48)
+COCKPIA_WORKER_TOKEN=$(random 48)
+COCKPIA_URL=$URL
+HOST=127.0.0.1
+PORT=$PORT
+COCKPIA_DATA=$DATA
+COCKPIA_REPOS=$DATA/repos
+COCKPIA_PRODUCTS_DIR=$DATA/products
+COCKPIA_TIMEZONE=${TZ_NAME:-Europe/Paris}
+ENV
+  # The worker's own: its token and where things are, never the database's nor the session's.
+  { sed -n 's/^\(COCKPIA_WORKER_TOKEN=.*\)$/\1/p' "$CONF/cockpia.env"; echo "COCKPIA_COCKPIT_URL=http://127.0.0.1:$PORT"; echo "COCKPIA_PRODUCTS_DIR=$DATA/products"; echo "COCKPIA_TIMEZONE=${TZ_NAME:-Europe/Paris}"; } > "$CONF/worker.env"
+  touch "$CONF/claude.env"
+  umask 022
+fi
+# Read by root (systemd) and by Cockpia's own user, nobody else.
+chown root:cockpia "$CONF" "$CONF"/*.env
+chmod 750 "$CONF"
+chmod 640 "$CONF"/*.env
+mkdir -p "$DATA/repos" "$DATA/products" && chown cockpia:cockpia "$DATA/repos" "$DATA/products"
+info "base « cockpia », réglages dans $CONF (lisibles par root et Cockpia seulement)"
+
+# ---- The services --------------------------------------------------------------------------
+say "Les services"
+cat > /etc/systemd/system/cockpia.service <<UNIT
+[Unit]
+Description=Cockpia (the cockpit)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=cockpia
+WorkingDirectory=$APP/apps/cockpit
+EnvironmentFile=$CONF/cockpia.env
+Environment=PATH=$NODE_DIR/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=$NODE_DIR/bin/node src/server.ts
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+cat > /etc/systemd/system/cockpia-worker.service <<UNIT
+[Unit]
+Description=Cockpia worker (the AI, with Claude Code)
+After=cockpia.service
+
+[Service]
+User=cockpia
+WorkingDirectory=$APP/apps/worker
+EnvironmentFile=$CONF/worker.env
+EnvironmentFile=-$CONF/claude.env
+Environment=HOME=$DATA
+Environment=PATH=$NODE_DIR/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=$NODE_DIR/bin/node src/main.ts
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+install -m 755 "$APP/install/cockpia" /usr/local/bin/cockpia
+systemctl daemon-reload
+systemctl enable cockpia cockpia-worker >/dev/null 2>&1
+systemctl restart cockpia
+for _ in $(seq 1 60); do up && break; sleep 1; done
+up || fail "le cockpit ne démarre pas : journalctl -u cockpia -n 50"
+systemctl restart cockpia-worker
+info "cockpia et cockpia-worker démarrés"
+
+# ---- Caddy: the address, in HTTPS ----------------------------------------------------------
+say "L'adresse de Cockpia"
+SITE=$(printf '%s' "$URL" | sed 's#^https://##; s#^http://.*#:80#')
+cat > /etc/caddy/cockpia-cockpit.caddy <<SITE
+# Cockpia itself (written by its installer).
+$SITE {
+	reverse_proxy 127.0.0.1:$PORT
+}
+SITE
+MAIN=/etc/caddy/Caddyfile
+# Caddy's own example page is replaced; any other configuration is kept and imports Cockpia's.
+if [ ! -f "$MAIN" ] || grep -q '/usr/share/caddy' "$MAIN"; then
+  printf '# Cockpia, and the products it deploys on this server.\nimport /etc/caddy/cockpia-cockpit.caddy\nimport /etc/caddy/cockpia/*.caddy\n' > "$MAIN"
+  mkdir -p /etc/caddy/cockpia
+elif ! grep -q 'cockpia-cockpit.caddy' "$MAIN"; then
+  printf '\nimport /etc/caddy/cockpia-cockpit.caddy\n' >> "$MAIN"
+fi
+caddy validate --config "$MAIN" --adapter caddyfile >/dev/null 2>&1 || fail "la configuration de Caddy est refusée : caddy validate --config $MAIN"
+systemctl enable caddy >/dev/null 2>&1
+systemctl reload caddy 2>/dev/null || systemctl restart caddy
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then ufw allow 80/tcp >/dev/null && ufw allow 443/tcp >/dev/null; fi
+info "$URL"
+
+# ---- The first account ---------------------------------------------------------------------
+if [ -z "$(admin users 2>/dev/null)" ]; then
+  say "Le premier compte"
+  [ -n "$EMAIL" ] || EMAIL=$(ask "Votre adresse e-mail :" "")
+  [ -n "$NAME" ] || NAME=$(ask "Votre nom :" "")
+  if [ -n "$EMAIL" ] && [ -n "$NAME" ] && [ "$INTERACTIVE" = 1 ]; then
+    admin user add "$EMAIL" "$NAME" </dev/tty || info "${RED}Le compte n'a pas été créé : sudo cockpia admin user add <e-mail> <nom>${OFF}"
+  else
+    info "Plus tard : sudo cockpia admin user add <e-mail> <nom>"
+  fi
+fi
+
+# ---- Claude Code ---------------------------------------------------------------------------
+if ! grep -q '=' "$CONF/claude.env" 2>/dev/null; then
+  say "Brancher Claude Code"
+  info "L'IA de Cockpia, c'est Claude Code. Avec un abonnement Claude, lancez sur votre poste : claude setup-token"
+  info "puis collez ici le jeton qu'il affiche (sk-ant-oat…). Ou une clé d'API Anthropic (sk-ant-api…)."
+  TOKEN=$(ask_secret "Jeton ou clé (Entrée pour plus tard) :")
+  case "$TOKEN" in
+    sk-ant-oat*) printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$TOKEN" > "$CONF/claude.env" ;;
+    sk-ant-*) printf 'ANTHROPIC_API_KEY=%s\n' "$TOKEN" > "$CONF/claude.env" ;;
+    '') info "Plus tard : sudo cockpia claude" ;;
+    *) info "${RED}Ce n'est ni un jeton ni une clé Claude : sudo cockpia claude pour recommencer.${OFF}" ;;
+  esac
+  chown root:cockpia "$CONF/claude.env" && chmod 640 "$CONF/claude.env"
+  systemctl restart cockpia-worker
+fi
+
+# ---- Everything on one server --------------------------------------------------------------
+if [ "$HOST_PRODUCTS" = yes ] && [ ! -f /etc/cockpia-agent/config.json ]; then
+  say "Ce serveur héberge aussi vos produits"
+  CMD=$(admin server local 2>/dev/null | tail -1)
+  case "$CMD" in
+    curl\ *) sh -c "$CMD" >/dev/null && info "agent installé : il apparaît dans Serveurs dans la minute, prêt à être mis en conformité" || info "${RED}L'agent n'a pas pu être installé : ajoutez ce serveur depuis Serveurs.${OFF}" ;;
+    *) info "Ce serveur est déjà enregistré dans Cockpia." ;;
+  esac
+fi
+
+printf '\n%s✓ Cockpia est prêt : %s%s\n' "$GREEN" "$URL" "$OFF"
+info "Connectez-vous : à la première connexion, Cockpia vous fait régler la double authentification."
+info "sudo cockpia status · sudo cockpia logs · sudo cockpia update"

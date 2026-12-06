@@ -1,4 +1,21 @@
-# Cockpia agent: releases
+# Cockpia: releases
+
+## Install Cockpia
+
+On a fresh Ubuntu or Debian server, as root or with sudo:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Schangiwalem/cockpia-agent-releases/main/install.sh | sudo sh -s -- --from <address of Cockpia's repository>
+```
+
+`install.sh` says what it will do before doing it, then installs Node.js (its own copy, checked
+against its checksums), Claude Code, PostgreSQL and Caddy (HTTPS by itself when a domain points
+to the server), the system user `cockpia`, the cockpit and the worker as services, and asks for
+the first account and Claude Code's token. Run it again to update. Options: `--domain`,
+`--no-domain`, `--host-products yes|no`, `--email`, `--name`, `--ref`, `--yes`.
+
+## The agent
+
 
 The agent that Cockpia installs on the servers that run your products. Each folder is one
 version:
