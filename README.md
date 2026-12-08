@@ -29,7 +29,7 @@ You do not run these by hand. When you add a server, Cockpia shows the command t
 with your Cockpia's key and a one-time token:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Schangiwalem/cockpia-releases/agent-v0.6.0/agent-v0.6.0/install.sh | sh -s -- --cockpia-key "ssh-ed25519 …" --token ckpa_…
+curl -fsSL https://raw.githubusercontent.com/Schangiwalem/cockpia-releases/agent-v0.7.0/agent-v0.7.0/install.sh | sh -s -- --cockpia-key "ssh-ed25519 …" --token ckpa_…
 ```
 
 The script says what it will do before doing it. It installs its own Node.js and the agent, both
@@ -42,8 +42,10 @@ containers, apply a rule of the profile when you click "Corriger" in Cockpia (af
 will change), deploy your products (Cockpia sends the code of a commit; the agent builds it with
 its Dockerfile, starts it next to the running version, checks its health page, then switches the
 address in Caddy and keeps the previous image to go back to), run its databases (PostgreSQL,
-Redis or MongoDB, on a private network with the application, backed up every day and kept 7
-days), and update itself. It never runs an arbitrary command. Everything it does is written to
+MySQL or MariaDB, Redis or MongoDB, on a private network with the application, backed up every day
+and kept 7 days), read the application's journal and the audience of its site (totals only, never
+an address), give the application the files Cockpia shares with its users (the release notes, in
+a read-only folder), and update itself. It never runs an arbitrary command. Everything it does is written to
 `/var/log/cockpia-agent.log`.
 
 To remove it:
