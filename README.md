@@ -9,11 +9,17 @@ curl -fsSL https://raw.githubusercontent.com/Schangiwalem/cockpia-releases/main/
 ```
 
 `install.sh` downloads the latest release of Cockpia (the **Releases** of this repository: a ready
-package, checked against its checksum), says what it will do before doing it, then installs Node.js (its own copy, checked
-against its checksums), Claude Code, PostgreSQL and Caddy (HTTPS by itself when a domain points
-to the server), the system user `cockpia`, the cockpit and the worker as services, and asks for
-the first account and Claude Code's token. Afterwards: `sudo cockpia status`, `update`, `rollback`. Options: `--domain`, `--no-domain`,
-`--host-products yes|no`, `--email`, `--name`, `--version x.y.z`, `--yes`.
+package, checked against its checksum), says what it will do before doing it, then installs Node.js
+(its own copy, checked against its checksums), PostgreSQL, ntfy and Caddy (HTTPS by itself when a
+domain points to the server), the system user `cockpia`, the cockpit and the worker as services,
+and prints the address with a setup code. The first account, the second factor and the first steps
+(the AI, the e-mails, the servers, the off-site backups) are done in the browser. It can be run
+again: it updates without losing anything. Afterwards: `sudo cockpia status`, `logs`, `update`,
+`rollback`, `setup-code`.
+
+Options: `--domain <name>`, `--no-domain`, `--http` (the domain without a certificate: a local
+network, a test machine), `--host-products yes|no` (this server also runs your products),
+`--email`, `--name`, `--version x.y.z`, `--package <file>`, `--yes` (no question).
 
 ## The agent
 
