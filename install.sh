@@ -64,13 +64,16 @@ fail() { printf '\n%sCockpia : %s%s\n' "$RED" "$1" "$OFF" >&2; exit 1; }
 # Questions on the terminal even when the script comes through a pipe.
 INTERACTIVE=0
 if [ "$YES" = 0 ] && [ -e /dev/tty ] && (: </dev/tty) 2>/dev/null; then INTERACTIVE=1; fi
-ask() { # ask "question" "défaut" → la réponse
+# ask VARIABLE "question" "défaut": the answer in VARIABLE, read in this shell, never in a
+# subshell: under sudo-rs (Ubuntu 26.04), `curl … | sudo sh` stops a subshell that reads the
+# terminal, and the question waits forever.
+ask() {
+  answer=''
   if [ "$INTERACTIVE" = 1 ]; then
-    if [ -n "$2" ]; then printf '%s %s[%s]%s ' "$1" "$DIM" "$2" "$OFF" >/dev/tty; else printf '%s ' "$1" >/dev/tty; fi
+    if [ -n "$3" ]; then printf '%s %s[%s]%s ' "$2" "$DIM" "$3" "$OFF" >/dev/tty; else printf '%s ' "$2" >/dev/tty; fi
     read -r answer </dev/tty || answer=''
-    [ -n "$answer" ] && { printf '%s' "$answer"; return; }
   fi
-  printf '%s' "$2"
+  eval "$1=\${answer:-\$3}"
 }
 as_cockpia() { runuser -u cockpia -- env HOME="$DATA" PATH="$NODE_DIR/bin:/usr/local/bin:/usr/bin:/bin" GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes' "$@"; }
 # Cockpia's command line (accounts, this server as one of its own), with its settings.
@@ -111,7 +114,7 @@ if [ "$UPDATE" = 1 ]; then
 else
   if [ -z "$DOMAIN" ] && [ "$NO_DOMAIN" = 0 ]; then
     info "Avec un nom de domaine qui pointe vers ce serveur ($PUBLIC_IP), Cockpia est en HTTPS. Sans domaine, il répond sur http://$PUBLIC_IP."
-    DOMAIN=$(ask "Son adresse (cockpia.exemple.fr), ou Entrée pour aucune :" "")
+    ask DOMAIN "Son adresse (cockpia.exemple.fr), ou Entrée pour aucune :" ""
   fi
   if [ -n "$DOMAIN" ]; then
     case "$DOMAIN" in *[!a-zA-Z0-9.-]*|.*|*..*) fail "adresse invalide : $DOMAIN" ;; esac
@@ -124,7 +127,7 @@ else
   fi
 fi
 if [ -z "$HOST_PRODUCTS" ] && [ "$UPDATE" = 0 ]; then
-  HOST_PRODUCTS=$(ask "Ce serveur héberge-t-il aussi vos produits (tout sur un seul serveur) ? o/n" "o")
+  ask HOST_PRODUCTS "Ce serveur héberge-t-il aussi vos produits (tout sur un seul serveur) ? o/n" "o"
 fi
 case "$HOST_PRODUCTS" in o|O|oui|y|yes) HOST_PRODUCTS=yes ;; *) HOST_PRODUCTS=no ;; esac
 
@@ -137,7 +140,7 @@ info "deux services : cockpia (le cockpit, sur $URL) et cockpia-worker (l'IA)"
 info "le droit pour Cockpia d'installer, démarrer et arrêter MariaDB quand un produit en a besoin (quatre commandes exactes, /etc/sudoers.d/cockpia) ; rien d'autre n'est installé d'avance"
 [ "$HOST_PRODUCTS" = yes ] && info "l'agent Cockpia, pour que ce serveur héberge aussi vos produits"
 if [ "$INTERACTIVE" = 1 ]; then
-  go=$(ask "On y va ? o/n" "o")
+  ask go "On y va ? o/n" "o"
   case "$go" in o|O|oui|y|yes) ;; *) fail "rien n'a été fait." ;; esac
 fi
 
@@ -239,7 +242,7 @@ if ! get_code 2>"$DATA/.clone-error"; then
       info "Le dépôt est privé. Ajoutez cette clé, en lecture seule, aux clés de déploiement du dépôt :"
       printf '\n    %s\n\n' "$(cat "$DATA/.ssh/id_ed25519.pub")"
       [ "$INTERACTIVE" = 1 ] || fail "puis relancez la même commande."
-      ask "Appuyez sur Entrée une fois la clé ajoutée." "" >/dev/null
+      ask _ "Appuyez sur Entrée une fois la clé ajoutée." ""
       get_code || fail "le dépôt reste inaccessible : $(tail -1 "$DATA/.clone-error")"
       ;;
     *) fail "le code n'a pas pu être récupéré : $(tail -1 "$DATA/.clone-error")" ;;
