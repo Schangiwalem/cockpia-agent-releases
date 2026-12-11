@@ -342,6 +342,9 @@ elif [ "$MODE" = package ] && [ -z "$WANT_VERSION" ]; then
 fi
 OLD_VERSION=''
 [ "$UPDATE" = 1 ] && OLD_VERSION=$(cat "$APP/VERSION" 2>/dev/null || true)
+# The version already installed, again (`cockpia setup`): only what the machine lacks for it.
+SAME=0
+[ -n "$OLD_VERSION" ] && [ "$OLD_VERSION" = "$NEW_VERSION" ] && SAME=1
 
 PUBLIC_IP=$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{ print $1 }')
 # The address: the domain's, or the server's own without one.
@@ -363,6 +366,7 @@ fi
 TITLE="${NEW_VERSION:+$NEW_VERSION · }installation"
 [ "$MODE" = package ] || TITLE='installation depuis les sources'
 [ "$UPDATE" = 0 ] || TITLE="${NEW_VERSION:+$NEW_VERSION · }mise à jour${OLD_VERSION:+ depuis $OLD_VERSION}"
+[ "$SAME" = 0 ] || TITLE="$NEW_VERSION · la machine mise à niveau"
 dot=" ${DIM}·${OFF} "
 {
   if [ "$FANCY" = 1 ]; then
@@ -402,6 +406,7 @@ plan() { frame "${PINK}✦${OFF} $1"; }
 if [ "$FANCY" = 1 ]; then printf '\n   %sCe qui va être fait%s\n' "$BOLD" "$OFF" >&3; else printf '\nCe qui va être fait :\n' >&3; fi
 frame top
 if [ "$MODE" = sources ]; then plan "Cockpia depuis ses sources, construit ici avec pnpm"
+elif [ "$SAME" = 1 ]; then plan "Cockpia $NEW_VERSION, déjà installé, son paquet vérifié à nouveau"
 elif [ "$UPDATE" = 1 ]; then plan "Cockpia ${NEW_VERSION:-dans sa dernière version}${OLD_VERSION:+ à la place de $OLD_VERSION}, un paquet vérifié"
 else plan "Cockpia ${NEW_VERSION:-dans sa dernière version}, un paquet vérifié"; fi
 if [ "$UPDATE" = 1 ]; then
@@ -818,8 +823,11 @@ if [ "$FANCY" = 1 ]; then
     frame "vos serveurs, les sauvegardes)."
   else
     frame ''
-    frame "Connectez-vous : à la première connexion, Cockpia vous fait régler"
-    frame "la double authentification."
+    if [ "$UPDATE" = 1 ]; then frame "Connectez-vous comme d’habitude : vos comptes et vos produits restent."
+    else
+      frame "Connectez-vous : à la première connexion, Cockpia vous fait régler"
+      frame "la double authentification."
+    fi
   fi
   frame bottom
   printf '   %ssudo cockpia status · logs · update · setup-code%s\n\n' "$DIM" "$OFF" >&3
@@ -829,6 +837,8 @@ else
     if [ -n "$CODE" ]; then
       printf '  Code d’installation : %s (sudo cockpia setup-code le réaffiche)\n' "$CODE"
       printf '  Ensuite, dans le navigateur : le premier compte, avec ce code, la double authentification, puis la mise en route (l’IA, les e-mails, vos serveurs, les sauvegardes).\n'
+    elif [ "$UPDATE" = 1 ]; then
+      printf '  Connectez-vous comme d’habitude : vos comptes et vos produits restent.\n'
     else
       printf '  Connectez-vous : à la première connexion, Cockpia vous fait régler la double authentification.\n'
     fi
