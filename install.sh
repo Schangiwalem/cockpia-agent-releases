@@ -368,20 +368,27 @@ SAME=0
 [ -n "$OLD_VERSION" ] && [ "$OLD_VERSION" = "$NEW_VERSION" ] && SAME=1
 
 PUBLIC_IP=$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{ print $1 }')
-# The address: the domain's, or the server's own without one.
+# What people type for an address, made a host name: « https://Cockpia.exemple.fr/ » is
+# cockpia.exemple.fr (2026-12-12: an address typed as a link was refused, and the installer stopped).
+host_of() { printf '%s' "$1" | tr -d '[:space:]' | sed -e 's#^[A-Za-z][A-Za-z0-9+.-]*://##' -e 's#[/?\#].*$##' -e 's#:[0-9]*$##' -e 's#\.$##' | tr 'A-Z' 'a-z'; }
+is_ipv4() { printf '%s' "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; }
+is_host() { case "$1" in *[!a-z0-9.-]*|.*|*..*|-*|*.-*|*-.*|*-) return 1 ;; *.*) return 0 ;; *) return 1 ;; esac; }
+# The address: the domain's (in HTTPS, unless --http), an address of the server typed as it is
+# (in HTTP), or the server's own without one. False when what was given is not an address.
 address() {
-  if [ -n "$DOMAIN" ]; then
-    case "$DOMAIN" in *[!a-zA-Z0-9.-]*|.*|*..*) fail "adresse invalide : $DOMAIN" ;; esac
+  DOMAIN=$(host_of "$DOMAIN")
+  if [ -z "$DOMAIN" ]; then URL="http://$PUBLIC_IP"
+  elif is_ipv4 "$DOMAIN"; then URL="http://$DOMAIN"; DOMAIN=''
+  elif is_host "$DOMAIN"; then
     URL="https://$DOMAIN"
     [ "$HTTP_ONLY" = 0 ] || URL="http://$DOMAIN"
-  else
-    URL="http://$PUBLIC_IP"
-  fi
+  else return 1; fi
 }
-url_note() { case "$URL" in https://*) echo 'HTTPS automatique' ;; http://[0-9]*) echo 'sans domaine' ;; *) echo 'sans certificat : --http' ;; esac; }
+url_note() { case "$URL" in https://*) echo 'HTTPS automatique' ;; http://[0-9]*) echo 'sans domaine' ;; *) echo 'sans certificat' ;; esac; }
 URL=''
 if [ "$UPDATE" = 1 ]; then URL=$(sed -n 's/^COCKPIA_URL=//p' "$CONF/cockpia.env")
-elif [ -n "$DOMAIN" ] || [ "$NO_DOMAIN" = 1 ] || [ "$INTERACTIVE" = 0 ]; then address
+elif [ -n "$DOMAIN" ] || [ "$NO_DOMAIN" = 1 ] || [ "$INTERACTIVE" = 0 ]; then
+  address || fail "adresse invalide : $DOMAIN (un nom comme cockpia.exemple.fr)"
 fi
 
 TITLE="${NEW_VERSION:+$NEW_VERSION · }installation"
@@ -403,20 +410,37 @@ dot=" ${DIM}·${OFF} "
 [ "$MEM_MB" -ge 1800 ] || warn "Moins de 2 Go de mémoire : Cockpia tournera, mais l'IA et les constructions seront à l'étroit."
 
 # ---- The questions -------------------------------------------------------------------------
-if [ -z "$URL" ]; then
-  ask DOMAIN "L’adresse de Cockpia (cockpia.exemple.fr) ?" "" \
-    "Un domaine qui pointe vers ce serveur ($PUBLIC_IP) : Cockpia en HTTPS." \
-    "Entrée, sans domaine : Cockpia sur http://$PUBLIC_IP."
-  address
-fi
+# Not an address: said, and asked again (never the end of the installation).
+while [ -z "$URL" ]; do
+  ask DOMAIN "À quelle adresse ouvrirez-vous Cockpia ?" "" \
+    "Avec un nom de domaine (par exemple cockpia.mondomaine.fr) qui pointe" \
+    "vers ce serveur ($PUBLIC_IP) : Cockpia s’ouvre en HTTPS, sécurisé." \
+    "Sans domaine, appuyez sur Entrée : Cockpia s’ouvre sur http://$PUBLIC_IP."
+  typed=$DOMAIN
+  address || { URL=''; warn "« $typed » n’est pas une adresse."; }
+done
+# A domain that points to a local network's address (a machine at home, a test VM): the automatic
+# HTTPS needs the server reachable from the internet and would never come; HTTP on that domain is
+# proposed instead (2026-12-12, vm1.smu.nsservice.fr → 192.168.47.210).
+is_local() { case "$1" in 10.*|192.168.*|127.*|169.254.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) return 0 ;; *) return 1 ;; esac; }
 if [ "$UPDATE" = 0 ] && [ -n "$DOMAIN" ] && [ "$HTTP_ONLY" = 0 ]; then
   RESOLVED=$(getent ahostsv4 "$DOMAIN" 2>/dev/null | awk 'NR == 1 { print $1 }' || true)
-  [ "$RESOLVED" = "$PUBLIC_IP" ] || warn "$DOMAIN pointe vers ${RESOLVED:-rien} et non vers $PUBLIC_IP : le HTTPS se mettra en place dès que ce sera le cas."
+  if is_local "$RESOLVED"; then
+    ask LOCAL_HTTP "Cockpia en HTTP sur $DOMAIN ?" "o" \
+      "$DOMAIN pointe vers $RESOLVED, une adresse de votre réseau local :" \
+      "le HTTPS automatique y est impossible (il faut être joignable depuis internet)." \
+      "Oui : Cockpia s’ouvre sur http://$DOMAIN, sans certificat." \
+      "Non : en HTTPS, qui ne viendra qu’une fois le domaine pointé vers $PUBLIC_IP."
+    case "$LOCAL_HTTP" in o|O|oui|y|yes) HTTP_ONLY=1; URL="http://$DOMAIN" ;; esac
+  elif [ "$RESOLVED" != "$PUBLIC_IP" ]; then
+    warn "$DOMAIN pointe vers ${RESOLVED:-rien} et non vers $PUBLIC_IP : le HTTPS se mettra en place dès que ce sera le cas."
+  fi
 fi
 if [ -z "$HOST_PRODUCTS" ] && [ "$UPDATE" = 0 ]; then
-  ask HOST_PRODUCTS "Ce serveur héberge-t-il aussi vos produits ?" "o" \
-    "Oui : la pré-production et la production tournent aussi sur cette machine." \
-    "Non : vous ajouterez vos serveurs depuis Cockpia."
+  ask HOST_PRODUCTS "Vos applications tourneront-elles aussi sur ce serveur ?" "o" \
+    "Oui : leur version de test (pré-production) et leur version en ligne" \
+    "(production) tournent ici, à côté de Cockpia." \
+    "Non : vous ajouterez d’autres serveurs pour elles, depuis Cockpia."
 fi
 case "$HOST_PRODUCTS" in o|O|oui|y|yes) HOST_PRODUCTS=yes ;; *) HOST_PRODUCTS=no ;; esac
 CONFORM=no
