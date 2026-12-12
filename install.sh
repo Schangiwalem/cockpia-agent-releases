@@ -19,6 +19,7 @@
 #   --email <e-mail> --name <nom>   le premier compte
 #   --host-products yes|no          ce serveur héberge aussi vos produits (son propre agent)
 #   --yes               aucune question (les options manquantes prennent leur valeur par défaut)
+#   --plan              montre ce qu'il ferait (les questions, le plan), puis s'arrête sans rien changer
 set -eu
 
 FROM=''
@@ -33,6 +34,7 @@ EMAIL=''
 NAME=''
 HOST_PRODUCTS=''
 YES=0
+PLAN_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) FROM="$2"; shift 2 ;;
@@ -46,6 +48,7 @@ while [ $# -gt 0 ]; do
     --name) NAME="$2"; shift 2 ;;
     --host-products) HOST_PRODUCTS="$2"; shift 2 ;;
     --yes) YES=1; shift ;;
+    --plan) PLAN_ONLY=1; shift ;;
     *) echo "Option inconnue : $1" >&2; exit 2 ;;
   esac
 done
@@ -74,18 +77,34 @@ if [ "$FANCY" = 1 ]; then
 else
   BOLD=''; DIM=''; RED=''; GREEN=''; YELLOW=''; CYAN=''; PINK=''; MARK=''; OFF=''
 fi
-# The screen's width; the frames' (76, less on a narrower screen); where a step's details start.
+# This script has its terminal's foreground. Under sudo (use_pty, the default of Ubuntu and
+# Debian), a script that comes through a pipe (`curl … | sudo sh`) runs in the background of
+# sudo's terminal until it first reads it. Writing there is fine; asking it its size is not
+# everywhere: Ubuntu 26.04's stty (uutils) then stops for good, and the screen stayed empty
+# (2026-12-12). So the terminal is asked only when this script has it (install/tests checks it on
+# the three systems before every release).
+# shellcheck disable=SC2046 # the fields are meant to be split
+in_front() { set -- $(sed 's/^.*) //' /proc/$$/stat 2>/dev/null); [ $# -ge 6 ] && [ "$3" = "$6" ]; }
+# The screen's width (80 until the terminal can be asked: after the first answer, at the latest);
+# the frames' (76, less on a narrower screen); where a step's details start.
 COLS=80
-if [ "$FANCY" = 1 ]; then
-  cols=$( { stty size <&3; } 2>/dev/null | awk '{ print $2 }')
-  case "$cols" in ''|*[!0-9]*) ;; *) COLS=$cols ;; esac
-fi
-W=76
-[ "$COLS" -ge 80 ] || W=$((COLS - 4))
-[ "$W" -ge 40 ] || W=40
+measure() {
+  if [ "$FANCY" = 1 ] && in_front; then
+    cols=$( { stty size <&3; } 2>/dev/null | awk '{ print $2 }')
+    case "$cols" in ''|0|*[!0-9]*) ;; *) COLS=$cols ;; esac
+  fi
+  W=76
+  [ "$COLS" -ge 80 ] || W=$((COLS - 4))
+  [ "$W" -ge 40 ] || W=40
+  ROOM=$((COLS - 43))
+  [ "$ROOM" -ge 20 ] || ROOM=20
+}
+measure
 INDENT='                                          '
-ROOM=$((COLS - 43))
-[ "$ROOM" -ge 20 ] || ROOM=20
+# Something on the screen at once: the machine and the latest version are read first (a few
+# seconds, through the network); the title takes this line's place.
+if [ "$FANCY" = 1 ]; then printf '\n  %s◆%s  %sCockpia%s  %slit la machine et cherche la dernière version…%s\n' "$PINK" "$OFF" "$BOLD" "$OFF" "$DIM" "$OFF" >&3
+else printf 'Cockpia : lit la machine et cherche la dernière version…\n' >&3; fi
 NL='
 '
 START=$(date +%s)
@@ -293,6 +312,8 @@ ask() {
       if [ "$FANCY" = 1 ]; then printf '%s[?25h' "$ESC"; fi
     } >/dev/tty
     read -r answer </dev/tty || answer=''
+    # Having read it, this script has the terminal: its real width, for what comes next.
+    measure
     # The answer said in full on its line (Entrée: the default).
     if [ "$FANCY" = 1 ]; then
       case "${answer:-$ask_def}" in o|O|oui|Oui|y|yes) said=Oui ;; n|N|non|Non|no) said=Non ;; *) said=${answer:-$ask_def} ;; esac
@@ -370,7 +391,7 @@ TITLE="${NEW_VERSION:+$NEW_VERSION · }installation"
 dot=" ${DIM}·${OFF} "
 {
   if [ "$FANCY" = 1 ]; then
-    printf '\n  %s◆%s  %sCockpia%s %s%s%s\n' "$PINK" "$OFF" "$BOLD" "$OFF" "$DIM" "$TITLE" "$OFF"
+    printf '%s[1A\r%s[2K  %s◆%s  %sCockpia%s %s%s%s\n' "$ESC" "$ESC" "$PINK" "$OFF" "$BOLD" "$OFF" "$DIM" "$TITLE" "$OFF"
     printf '  %s%s%s\n' "$DIM" "$(rule "$W")" "$OFF"
     printf '  %sMachine%s   %s\n' "$DIM" "$OFF" "$(uname -n)$dot${PRETTY_NAME:-Linux}$dot$(nproc) cœurs$dot$(gb "$MEM_MB") Go$dot$FREE_GB Go libres"
     [ -z "$URL" ] || printf '  %sAdresse%s   %s%s%s %s(%s)%s\n' "$DIM" "$OFF" "$CYAN" "$URL" "$OFF" "$DIM" "$(url_note)" "$OFF"
@@ -424,6 +445,11 @@ frame bottom
 if [ "$INTERACTIVE" = 1 ]; then
   ask go "On y va ?" "o"
   case "$go" in o|O|oui|y|yes) ;; *) fail "rien n'a été fait." ;; esac
+fi
+# --plan: the questions and the plan, nothing done (and what the installer's tests check).
+if [ "$PLAN_ONLY" = 1 ]; then
+  printf '\n  %sRien n’a été fait (--plan) : la même commande sans --plan installe.%s\n' "$DIM" "$OFF" >&3
+  exit 0
 fi
 
 # The steps, what each command prints in the log from here on (root's alone).
